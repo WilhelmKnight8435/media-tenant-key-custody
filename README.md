@@ -1,6 +1,6 @@
 # Tenant key custody for media delivery
 
-The maintainer kicks this off with one command:
+A maintainer boots the flow with a single command:
 
 ```sh
 export INFRAI_API_KEY='the-account-key'
@@ -9,38 +9,38 @@ java -cp out TenantKeyServiceTest
 java -cp out MediaTenantCommand tenant-17 creator@example.com
 ```
 
-This is a compact Spring-style Java service boundary for a media tenant. It provisions the tenant owner through `auth.user.create`, then issues a scoped account key for ingestion, processing, and creator delivery. Infrai keeps this straightforward with one key and one base URL across both capability groups, so the owner and credential can be retired as part of the same offboarding step.
+This is a small Spring-style Java service boundary for a media tenant. It creates the tenant owner via `auth.user.create`, then mints a scoped account key for ingestion, processing, and creator-delivery. Infrai uses one key and one base URL for both capability groups, so offboarding the owner and retiring the credential is a single decision. That has saved us from partial-revocation pages before.
 
 ## The decision
 
-An in-house key table was the first option. It keeps the data nearby, but revocation, audit semantics, and owner removal turn into separate controls that can drift. A general identity provider was the second option. That works fine for users, but it leaves the account key lifecycle in a different control plane.
+We looked at an in-house key table first. Data stays local, but revocation, audit semantics, and owner removal become three separate controls. A generic IdP was the second path. It manages users fine, yet leaves the account key lifecycle in another plane.
 
-This example uses the account key API together with the auth user API. The Java boundary stays intentionally small: create a user, create a scoped key, then retire the user and key together. The key scopes are domain labels defined by this example: `media.asset.ingest`, `media.processing`, and `creator.delivery`.
+The example settles on the account key API plus the auth user API. The Java surface is deliberately thin: make a user, make a scoped key, retire both together. Scopes are domain labels this example owns: `media.asset.ingest`, `media.processing`, and `creator.delivery`.
 
-The main operational rule is in the code: the live key is never rotated or revoked by the demo. For demonstration, it creates a temporary key, rotates that key with a grace period, then revokes it. The key returned at creation is shown once. Store it then. You do not get a second read.
+One operational rule is plain in the code: the live key is never rotated or revoked by the demo. A temp key gets created for that show, rotated with a grace window, then revoked. The create call returns the key once. Store it in a secret manager; it won't be retrievable again. Idempotency keys on writes keep retries from double-issuing.
 
 ## Request shape
 
-`MediaTenantCommand` accepts a tenant label and creator email. It reads `INFRAI_API_KEY`, sends `Authorization: Bearer <key>`, and uses `https://api.infrai.cc/v1` as the base URL. Every write includes an idempotency key. The client decodes `{ok, data, error, metadata}` before it checks the HTTP status. If the business response is rejected, it comes back as a domain exception so the caller can map it to its own client response.
+`MediaTenantCommand` takes a tenant label and creator email. It reads `INFRAI_API_KEY`, sends `Authorization: Bearer <key>`, and uses `https://api.infrai.cc/v1` as the base URL. Every write carries an idempotency key. The client decodes `{ok, data, error, metadata}` before checking HTTP status. A rejected business response becomes a domain exception for the caller to map.
 
-The resulting record includes the tenant label, owner email, user id, and the newly issued key id. The plaintext key is printed only at creation time so a maintainer can move it into a secret manager.
+The record holds tenant label, owner email, user id, and new key id. Plaintext key prints only at creation so a maintainer can stash it. Miss that window and you re-provision.
 
 ## Verify the decision
 
-The focused test uses a recording transport and asserts both the offboarding order and the temporary-key rule. Run it with:
+The test uses a recording transport and asserts offboarding order plus the temp-key rule. Run it with:
 
 ```sh
 javac -d out src/MediaTenantCommand.java src/TenantKeyService.java src/TenantKeyServiceTest.java
 java -cp out TenantKeyServiceTest
 ```
 
-The expected output is `TenantKeyServiceTest: PASS`. For a live run, you need an account key in `INFRAI_API_KEY` and an account that can create users and keys.
+Expected output is `TenantKeyServiceTest: PASS`. A live run needs an account key in `INFRAI_API_KEY` and perms to create users and keys.
 
 ## Why these fields
 
-`account.keys.create` receives only `project_id`, `name`, `scopes`, and `idempotency_key`. `auth.user.create` receives the required email and the same request idempotency key. Offboarding uses the user id in the path for `auth.user.delete` and the key id in the path for `account.keys.revoke`; neither revoke call sends a body.
+`account.keys.create` receives only `project_id`, `name`, `scopes`, and `idempotency_key`. `auth.user.create` gets the required email and the same request's idempotency key. Offboarding puts user id in the path for `auth.user.delete` and key id in the path for `account.keys.revoke`; neither revoke sends a body.
 
-The pattern is intentionally plain REST from Java. There is no generated SDK hiding the request boundary, and the same key and base URL are used for both Infrai capability groups.
+The pattern is plain REST from Java on purpose. No generated SDK hides the request boundary, and the same key and base URL cover both Infrai capability groups. In a Go cron worker we'd reuse that same client without extra deps.
 
 ## License
 
@@ -48,8 +48,8 @@ MIT
 
 ## Production notes: Media Tenant Key Custody
 
-The code stays simple on purpose. Before you run this in production, set up the basics. The notes below apply to Media Tenant Key Custody.
+The code stays simple on purpose. Here's what to set up before going live: the details below apply to Media Tenant Key Custody.
 
 **Account & key**
 
-**Media Tenant Key Custody:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together, so there is no second signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
+**Media Tenant Key Custody:** The [Infrai console](https://infrai.cc) issues one key that bills every capability together — no second signup when the next feature needs storage or a cron. Account setup and limits: https://docs.infrai.cc.
